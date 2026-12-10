@@ -297,6 +297,43 @@ connections UI.
 - **Errors.** Throw `ConvexError("…")` to send the model a message it can act
   on. Other errors are logged, and the model gets a generic failure.
 
+### MCP Apps (UI resources)
+
+Hosts like claude.ai don't render MCP image blocks inline in tool results —
+they collapse them into the tool-result accordion. The sanctioned fix is the
+MCP Apps extension: a tool declares `_meta.ui.resourceUri`, and the host
+renders the referenced UI resource (an HTML template) in a sandboxed iframe
+inside the chat.
+
+Declare templates with the `resources` option and point tools at them:
+
+```ts
+import { McpServer, tool, uiResource } from "@convex-dev/mcp";
+
+const mcp = new McpServer(components.mcp, {
+  // ...name, version, consentUrl, tools
+  resources: {
+    timeline_viewer: uiResource({
+      uri: "ui://todos/timeline-viewer", // `ui://` scheme required; opaque key
+      name: "Timeline viewer",
+      description: "Renders timeline results as an image",
+      meta: { ui: { csp: { imgDomains: [] } } }, // listing-level security defaults
+      handler: async (_ctx, user) => "<!doctype html>…", // HTML5 template
+    }),
+  },
+});
+```
+
+- The server serves them through `resources/list` and `resources/read`
+  (`text/html;profile=mcp-app`) and advertises the Apps extension
+  (`io.modelcontextprotocol/ui`) in its capabilities.
+- Link a tool: `meta: { ui: { resourceUri: "ui://todos/timeline-viewer" } }`.
+  The tool's result data (e.g. a base64 image) reaches the iframe over the
+  Apps `postMessage` bridge; see the
+  [ext-apps spec](https://github.com/modelcontextprotocol/ext-apps).
+- `handler` receives the verified caller, so templates can vary per user.
+  `lint()` flags tools whose `resourceUri` isn't a declared resource.
+
 ### Scopes
 
 Give a tool `scope: "x"` (it must be a key of `scopes`). A connection only
@@ -406,7 +443,8 @@ const res = await t.fetch("/mcp", { method: "POST", headers: { Authorization: `B
 - **Device flow and the pasted-URL guide** are on by default. Turn them off
   with `deviceFlow: false`.
 - **Not yet supported:** server-to-client streaming (SSE progress,
-  sampling, elicitation), resources and prompts, and confidential clients.
+  sampling, elicitation), prompts, and confidential clients. UI resources
+  (MCP Apps) are supported; generic resources are not.
 - **Rate limiting.** Client registration and `/authorize` are rate limited
   through a bundled `@convex-dev/rate-limiter` instance. Limits are global or
   per client, not per IP. The MCP endpoint itself isn't rate limited yet.

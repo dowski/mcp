@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- MCP Apps support: a `resources` option declares UI templates (`ui://`
+  URIs) served through `resources/list` and `resources/read` as
+  `text/html;profile=mcp-app`. The server advertises the
+  `io.modelcontextprotocol/ui` extension in its capabilities, and tools link
+  a template with `meta: { ui: { resourceUri } }`. `lint()` flags tools whose
+  `resourceUri` isn't a declared resource.
+
 ## 0.1.0
 
 - Security: `/oauth/authorize` shows request errors on its own page instead of

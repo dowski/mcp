@@ -1,9 +1,12 @@
 import { describe, expect, test, vi } from "vitest";
 import { ConvexError, v } from "convex/values";
-import { McpServer, callToolResult, tool } from "./index.js";
+import { McpServer, callToolResult, tool, uiResource } from "./index.js";
 import { components } from "./setup.test.js";
 
-function server(tools: ConstructorParameters<typeof McpServer>[1]["tools"]) {
+function server(
+  tools: ConstructorParameters<typeof McpServer>[1]["tools"],
+  extra: Partial<ConstructorParameters<typeof McpServer>[1]> = {},
+) {
   return new McpServer(components.mcp, {
     name: "test",
     version: "1",
@@ -11,6 +14,7 @@ function server(tools: ConstructorParameters<typeof McpServer>[1]["tools"]) {
     siteUrl: "https://site.example",
     scopes: { read: "Read", write: "Write" },
     tools,
+    ...extra,
   });
 }
 
@@ -156,6 +160,107 @@ describe("McpServer", () => {
   });
 });
 
+describe("UI resources (MCP Apps)", () => {
+  const viewer = uiResource({
+    uri: "ui://test/viewer",
+    name: "viewer",
+    description: "Image viewer",
+    meta: { ui: { csp: { imgDomains: [] } } },
+    handler: async () => "<!doctype html><html><body>viewer</body></html>",
+  });
+
+  test("declares resources/list entries with the mcp-app mimeType", async () => {
+    const s = server({}, { resources: { viewer } });
+    const r = await call(s, ctx(), rpc("resources/list"));
+    expect(r.body.result.resources).toEqual([
+      {
+        uri: "ui://test/viewer",
+        name: "viewer",
+        description: "Image viewer",
+        mimeType: "text/html;profile=mcp-app",
+        _meta: { ui: { csp: { imgDomains: [] } } },
+      },
+    ]);
+  });
+
+  test("resources/read returns the HTML template, unknown URIs give -32002", async () => {
+    const s = server({}, { resources: { viewer } });
+    const ok = await call(s, ctx(), rpc("resources/read", { uri: "ui://test/viewer" }));
+    expect(ok.body.result.contents[0]).toMatchObject({
+      uri: "ui://test/viewer",
+      mimeType: "text/html;profile=mcp-app",
+      text: "<!doctype html><html><body>viewer</body></html>",
+    });
+    const missing = await call(s, ctx(), rpc("resources/read", { uri: "ui://test/other" }));
+    expect(missing.body.error.code).toBe(-32002);
+  });
+
+  test("resource handlers see the verified user; failures don't leak", async () => {
+    const s = server(
+      {},
+      {
+        resources: {
+          viewer: uiResource({
+            uri: "ui://test/viewer",
+            name: "viewer",
+            handler: async (_c, user) => `<p>${user.userId}</p>`,
+          }),
+          boom: uiResource({
+            uri: "ui://test/boom",
+            name: "boom",
+            handler: async () => { throw new Error("secret template details"); },
+          }),
+        },
+      },
+    );
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ok = await call(s, ctx(), rpc("resources/read", { uri: "ui://test/viewer" }));
+    expect(ok.body.result.contents[0].text).toBe("<p>user1</p>");
+    const boom = await call(s, ctx(), rpc("resources/read", { uri: "ui://test/boom" }));
+    spy.mockRestore();
+    expect(boom.body.error.code).toBe(-32603);
+    expect(JSON.stringify(boom.body)).not.toContain("secret");
+  });
+
+  test("advertises the Apps extension only when resources are declared", async () => {
+    const withResources = server({}, { resources: { viewer } });
+    const init = await call(withResources, ctx(), rpc("initialize", { protocolVersion: "2025-06-18" }));
+    expect(init.body.result.capabilities).toMatchObject({
+      resources: { listChanged: false },
+      extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
+    });
+    const plain = server({});
+    const init2 = await call(plain, ctx(), rpc("initialize", { protocolVersion: "2025-06-18" }));
+    expect(init2.body.result.capabilities).toEqual({ tools: { listChanged: false } });
+  });
+
+  test("validates URIs at construction and lints dangling resourceUri", async () => {
+    expect(
+      () => server({}, { resources: { viewer: uiResource({ uri: "data:text/html,x", name: "v", handler: () => "" }) } }),
+    ).toThrow(/ui:\/\/ scheme/);
+    expect(
+      () =>
+        server({}, {
+          resources: {
+            a: uiResource({ uri: "ui://test/dup", name: "a", handler: () => "" }),
+            b: uiResource({ uri: "ui://test/dup", name: "b", handler: () => "" }),
+          },
+        }),
+    ).toThrow(/Duplicate UI resource URI/);
+
+    const s = server({
+      render: tool({
+        description: "Render",
+        meta: { ui: { resourceUri: "ui://test/viewer" } },
+        handler: async () => "ok",
+      }),
+    });
+    expect(s.lint().some((f) => f.includes('"render" declares _meta.ui.resourceUri "ui://test/viewer"'))).toBe(true);
+    const s2 = server({ render: tool({ description: "r", handler: async () => "ok" }) }, { resources: { viewer } });
+    expect(s2.lint().join("\n")).not.toContain("resourceUri");
+  });
+});
+
 describe("MCP 2026-07-28 (stateless)", () => {
   const META = "io.modelcontextprotocol/";
   const meta = {
@@ -207,6 +312,29 @@ describe("MCP 2026-07-28 (stateless)", () => {
       cacheScope: "public",
       _meta: { [`${META}serverInfo`]: { name: "test", version: "1" } },
     });
+  });
+
+  test("resources/list and resources/read work on the modern protocol", async () => {
+    const s = server({}, {
+      resources: {
+        viewer: uiResource({ uri: "ui://test/viewer", name: "viewer", handler: () => "<p>hi</p>" }),
+      },
+    });
+    const list = await modern(s, "resources/list");
+    expect(list.body.result).toMatchObject({
+      resultType: "complete",
+      cacheScope: "private",
+      resources: [{ uri: "ui://test/viewer", mimeType: "text/html;profile=mcp-app" }],
+    });
+    const read = await modern(s, "resources/read", { uri: "ui://test/viewer" }, {
+      "Mcp-Name": "ui://test/viewer",
+    });
+    expect(read.body.result.contents[0]).toMatchObject({ text: "<p>hi</p>" });
+    // The Mcp-Name header must match the URI, like tools/call.
+    const mismatch = await modern(s, "resources/read", { uri: "ui://test/viewer" }, {
+      "Mcp-Name": "other",
+    });
+    expect(mismatch.body.error.code).toBe(-32020);
   });
 
   test("tools/list and tools/call carry resultType and cache hints", async () => {

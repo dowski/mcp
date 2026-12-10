@@ -116,6 +116,53 @@ export function callToolResult(result: CallToolResult) {
   return { [RESULT]: true, ...result } as CallToolResult & { [RESULT]: true };
 }
 
+// ---------------------------------------------------------------------------
+// UI resources (MCP Apps extension)
+
+/**
+ * Content type for UI resources in the MCP Apps extension. The spec reserves
+ * other types for future revisions; today it is the only valid one.
+ */
+export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
+
+/**
+ * Extension identifier used for MCP Apps capability negotiation (SEP-1724).
+ * Advertised in `capabilities.extensions` when the server declares UI
+ * resources, and checked in clients' `initialize` params.
+ */
+export const MCP_APPS_EXTENSION_ID = "io.modelcontextprotocol/ui";
+
+export type UiResourceDefinition<UserId extends string = string> = {
+  /**
+   * The resource's URI. The spec reserves the `ui://` scheme for MCP Apps and
+   * requires it; the path is an opaque, server-defined key, not a network
+   * location — hosts fetch it via `resources/read` on this same server.
+   * Example: `ui://my-app/timeline-viewer`.
+   */
+  uri: string;
+  /** Human-readable name, shown in host interfaces. */
+  name: string;
+  description?: string;
+  /**
+   * `_meta` for the `resources/list` entry, passed through verbatim. MCP Apps
+   * hosts use listing-level `_meta.ui` (e.g. `csp`) to review a resource's
+   * security configuration at connection time, before reading its content.
+   */
+  meta?: Record<string, unknown>;
+  /**
+   * Returns the HTML template for `resources/read` (a valid HTML5 document).
+   * Receives the verified caller, so templates can vary per user.
+   */
+  handler: (ctx: ToolCtx, user: McpUser<UserId>) => Promise<string> | string;
+};
+
+/** Defines a UI resource. Identity helper that gives `handler` typed `user`. */
+export function uiResource<UserId extends string = string>(
+  definition: UiResourceDefinition<UserId>,
+): UiResourceDefinition<UserId> {
+  return definition;
+}
+
 export type ToolDefinition<
   Args extends PropertyValidators = PropertyValidators,
   Returns extends GenericValidator | undefined = GenericValidator | undefined,
@@ -192,6 +239,13 @@ export type McpServerOptions<UserId extends string = string> = {
   /** Guidance for the model on how to use this server's tools. */
   instructions?: string;
   tools: Record<string, ToolDefinition<any, any, UserId>>;
+  /**
+   * MCP Apps UI resources, served through `resources/list` and
+   * `resources/read` (`text/html;profile=mcp-app`). Point tools at one with
+   * `meta: { ui: { resourceUri } }`. Advertises the Apps extension
+   * (`io.modelcontextprotocol/ui`) in the server's capabilities.
+   */
+  resources?: Record<string, UiResourceDefinition<UserId>>;
   /**
    * Your app's consent page. Users are sent to `${consentUrl}?request=<id>`;
    * the page signs them in, shows `getAuthRequest`, and calls `authorize`.
@@ -282,8 +336,15 @@ type CompiledTool = {
   listing: Record<string, unknown>;
 };
 
+type CompiledUiResource = {
+  uri: string;
+  definition: UiResourceDefinition<any>;
+  listing: Record<string, unknown>;
+};
+
 export class McpServer<UserId extends string = string> {
   private readonly tools: Map<string, CompiledTool>;
+  private readonly resourcesByUri: Map<string, CompiledUiResource>;
   readonly path: string;
   private warned = false;
 
@@ -319,6 +380,28 @@ export class McpServer<UserId extends string = string> {
           ...(definition.annotations
             ? { annotations: definition.annotations }
             : {}),
+          ...(definition.meta ? { _meta: definition.meta } : {}),
+        },
+      });
+    }
+    this.resourcesByUri = new Map();
+    for (const definition of Object.values(options.resources ?? {})) {
+      if (!definition.uri.startsWith("ui://")) {
+        throw new Error(
+          `UI resource "${definition.name}" must use the ui:// scheme (got "${definition.uri}")`,
+        );
+      }
+      if (this.resourcesByUri.has(definition.uri)) {
+        throw new Error(`Duplicate UI resource URI: ${definition.uri}`);
+      }
+      this.resourcesByUri.set(definition.uri, {
+        uri: definition.uri,
+        definition,
+        listing: {
+          uri: definition.uri,
+          name: definition.name,
+          ...(definition.description ? { description: definition.description } : {}),
+          mimeType: MCP_APP_MIME_TYPE,
           ...(definition.meta ? { _meta: definition.meta } : {}),
         },
       });
@@ -533,6 +616,13 @@ export class McpServer<UserId extends string = string> {
           `Tool "${t.name}" is read-only but requires the write-like scope "${d.scope}"; read-only connections can't use it.`,
         );
       }
+      const ui = isObject(d.meta) && isObject(d.meta.ui) ? d.meta.ui : undefined;
+      const resourceUri = ui?.resourceUri;
+      if (typeof resourceUri === "string" && !this.resourcesByUri.has(resourceUri)) {
+        findings.push(
+          `Tool "${t.name}" declares _meta.ui.resourceUri "${resourceUri}", which is not among the server's UI resources; hosts will not render it.`,
+        );
+      }
     }
     return findings;
   }
@@ -672,6 +762,24 @@ export class McpServer<UserId extends string = string> {
         if (!this.allowed(t, user)) return this.insufficientScope(t.definition.scope!);
         return result(await this.callTool(ctx, t, params.arguments ?? {}, user));
       }
+      case "resources/list":
+      case "resources/read": {
+        // Not advertised without declared UI resources: fail closed.
+        if (!this.resourcesByUri.size) {
+          return json(rpcError(id, -32601, `Method not found: ${method}`), 404);
+        }
+        if (method === "resources/list") {
+          return result({
+            resources: this.listResources(),
+            ttlMs: TOOLS_LIST_TTL_MS,
+            // Templates can vary per user (`handler` receives the caller).
+            cacheScope: "private",
+          });
+        }
+        const r = await this.readResource(ctx, params.uri, user);
+        if ("error" in r) return json(rpcError(id, r.error.code, r.error.message), 200);
+        return result(r);
+      }
       default:
         return json(rpcError(id, -32601, `Method not found: ${method}`), 404);
     }
@@ -757,6 +865,18 @@ export class McpServer<UserId extends string = string> {
         }
         return rpcResult(id, await this.callTool(ctx, t, p.arguments ?? {}, user));
       }
+      case "resources/list":
+      case "resources/read": {
+        if (!this.resourcesByUri.size) {
+          return rpcError(id, -32601, `Method not found: ${method}`);
+        }
+        if (method === "resources/list") {
+          return rpcResult(id, { resources: this.listResources() });
+        }
+        const r = await this.readResource(ctx, p.uri, user);
+        if ("error" in r) return rpcError(id, r.error.code, r.error.message);
+        return rpcResult(id, r);
+      }
       default:
         return rpcError(id, -32601, `Method not found: ${method}`);
     }
@@ -771,7 +891,50 @@ export class McpServer<UserId extends string = string> {
   }
 
   private get capabilities() {
-    return { tools: { listChanged: false } };
+    return {
+      tools: { listChanged: false },
+      // MCP Apps extension (SEP-1724 negotiation): advertised only when the
+      // server declares UI resources to serve.
+      ...(this.resourcesByUri.size
+        ? {
+            resources: { listChanged: false },
+            extensions: { [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } },
+          }
+        : {}),
+    };
+  }
+
+  /** Declared UI resources, in definition order (deterministic). */
+  private listResources() {
+    return [...this.resourcesByUri.values()].map((r) => r.listing);
+  }
+
+  private async readResource(
+    ctx: ToolCtx,
+    uri: unknown,
+    user: McpUser<UserId>,
+  ): Promise<{ contents: unknown[] } | { error: { code: number; message: string } }> {
+    if (typeof uri !== "string") {
+      return { error: { code: -32602, message: "Missing resource uri" } };
+    }
+    const r = this.resourcesByUri.get(uri);
+    if (!r) return { error: { code: -32002, message: `Resource not found: ${uri}` } };
+    try {
+      const html = await r.definition.handler(ctx, user);
+      return { contents: [{ uri, mimeType: MCP_APP_MIME_TYPE, text: html }] };
+    } catch (error) {
+      if (error instanceof ConvexError) {
+        const data = error.data;
+        return {
+          error: {
+            code: -32603,
+            message: typeof data === "string" ? data : JSON.stringify(toJsonValue(data)),
+          },
+        };
+      }
+      console.error(`MCP UI resource "${uri}" failed`, error);
+      return { error: { code: -32603, message: "UI resource failed. Please try again later." } };
+    }
   }
 
   /** Tools visible to this connection, in definition order (deterministic). */
