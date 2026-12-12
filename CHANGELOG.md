@@ -8,6 +8,13 @@
   `io.modelcontextprotocol/ui` extension in its capabilities, and tools link
   a template with `meta: { ui: { resourceUri } }`. `lint()` flags tools whose
   `resourceUri` isn't a declared resource.
+- Resource handlers may attach `_meta` to the `resources/read` content item
+  (return `{ text, meta }`), e.g. `ui.csp` / `ui.domain` per the Apps
+  guidance; hosts read it from the response rather than the listing.
+- The modern (`2026-07-28`) `resources/read` result carries `ttlMs` and
+  `cacheScope`: hosts validate the response shape strictly (ChatGPT's
+  pydantic model requires both) and fail silently — generic display error,
+  resource never reaching the UI — when they are missing.
 
 ## 0.1.0
 

@@ -222,6 +222,26 @@ describe("UI resources (MCP Apps)", () => {
     expect(JSON.stringify(boom.body)).not.toContain("secret");
   });
 
+  test("handlers may attach _meta to the resources/read content item", async () => {
+    const s = server({}, {
+      resources: {
+        v: uiResource({
+          uri: "ui://test/v",
+          name: "v",
+          handler: async () => ({
+            text: "<p>x</p>",
+            meta: { ui: { csp: { resourceDomains: ["https://example.com"] }, prefersBorder: true } },
+          }),
+        }),
+      },
+    });
+    const r = await call(s, ctx(), rpc("resources/read", { uri: "ui://test/v" }));
+    expect(r.body.result.contents[0]).toMatchObject({
+      text: "<p>x</p>",
+      _meta: { ui: { prefersBorder: true } },
+    });
+  });
+
   test("advertises the Apps extension only when resources are declared", async () => {
     const withResources = server({}, { resources: { viewer } });
     const init = await call(withResources, ctx(), rpc("initialize", { protocolVersion: "2025-06-18" }));
@@ -330,6 +350,12 @@ describe("MCP 2026-07-28 (stateless)", () => {
       "Mcp-Name": "ui://test/viewer",
     });
     expect(read.body.result.contents[0]).toMatchObject({ text: "<p>hi</p>" });
+    // Hosts validate this shape strictly (ChatGPT requires ttlMs/cacheScope).
+    expect(read.body.result).toMatchObject({
+      resultType: "complete",
+      ttlMs: expect.any(Number),
+      cacheScope: "private",
+    });
     // The Mcp-Name header must match the URI, like tools/call.
     const mismatch = await modern(s, "resources/read", { uri: "ui://test/viewer" }, {
       "Mcp-Name": "other",

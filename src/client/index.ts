@@ -151,9 +151,18 @@ export type UiResourceDefinition<UserId extends string = string> = {
   meta?: Record<string, unknown>;
   /**
    * Returns the HTML template for `resources/read` (a valid HTML5 document).
-   * Receives the verified caller, so templates can vary per user.
+   * Receives the verified caller, so templates can vary per user. Either a
+   * bare string, or `{ text, meta }` where `meta` is placed on the content
+   * item — MCP Apps guidance prefers per-response `_meta.ui` (e.g. csp) on
+   * the `resources/read` content item over the listing entry.
    */
-  handler: (ctx: ToolCtx, user: McpUser<UserId>) => Promise<string> | string;
+  handler: (
+    ctx: ToolCtx,
+    user: McpUser<UserId>,
+  ) =>
+    | Promise<string | { text: string; meta?: Record<string, unknown> }>
+    | string
+    | { text: string; meta?: Record<string, unknown> };
 };
 
 /** Defines a UI resource. Identity helper that gives `handler` typed `user`. */
@@ -778,7 +787,16 @@ export class McpServer<UserId extends string = string> {
         }
         const r = await this.readResource(ctx, params.uri, user);
         if ("error" in r) return json(rpcError(id, r.error.code, r.error.message), 200);
-        return result(r);
+        // Hosts validate this response strictly: ChatGPT's pydantic model
+        // PerRequestReadResourceResult requires ttlMs and cacheScope; hosts
+        // that swallow validation errors fail silently (generic display error,
+        // the resource never reaches the UI). Include both.
+        return result({
+          contents: r.contents,
+          ttlMs: TOOLS_LIST_TTL_MS,
+          // The handler receives the caller, so results can vary per user.
+          cacheScope: "private",
+        });
       }
       default:
         return json(rpcError(id, -32601, `Method not found: ${method}`), 404);
@@ -920,8 +938,18 @@ export class McpServer<UserId extends string = string> {
     const r = this.resourcesByUri.get(uri);
     if (!r) return { error: { code: -32002, message: `Resource not found: ${uri}` } };
     try {
-      const html = await r.definition.handler(ctx, user);
-      return { contents: [{ uri, mimeType: MCP_APP_MIME_TYPE, text: html }] };
+      const out = await r.definition.handler(ctx, user);
+      const item = typeof out === "string" ? { text: out } : out;
+      return {
+        contents: [
+          {
+            uri,
+            mimeType: MCP_APP_MIME_TYPE,
+            text: item.text,
+            ...(item.meta ? { _meta: item.meta } : {}),
+          },
+        ],
+      };
     } catch (error) {
       if (error instanceof ConvexError) {
         const data = error.data;
