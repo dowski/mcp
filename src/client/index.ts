@@ -24,6 +24,16 @@ import type { ComponentApi } from "../component/_generated/component.js";
 import { randomToken, sha256Base64Url, sha256Hex, TOKEN_PREFIX } from "../shared.js";
 import { checkValue, toJsonSchema, toJsonValue, toObjectValidator } from "./schema.js";
 import type { JSONSchema } from "./schema.js";
+import type {
+  CallToolResult,
+  JsonRpcFailure,
+  JsonRpcSuccess,
+  ListedResource,
+  ListedTool,
+  McpAppsMeta,
+  ResourcesReadResult,
+  ToolAnnotations,
+} from "./wire.js";
 
 export { toJsonSchema, checkValue } from "./schema.js";
 
@@ -78,34 +88,6 @@ export function vMcpUser<UserId extends GenericValidator = VString<string>>(
   });
 }
 
-/** https://modelcontextprotocol.io/specification/2025-11-25/server/tools */
-export type ToolAnnotations = {
-  title?: string;
-  readOnlyHint?: boolean;
-  destructiveHint?: boolean;
-  idempotentHint?: boolean;
-  openWorldHint?: boolean;
-};
-
-export type ContentBlock =
-  | { type: "text"; text: string }
-  | { type: "image"; data: string; mimeType: string }
-  | { type: "audio"; data: string; mimeType: string }
-  | {
-      type: "resource_link";
-      uri: string;
-      name: string;
-      description?: string;
-      mimeType?: string;
-    };
-
-export type CallToolResult = {
-  content: ContentBlock[];
-  structuredContent?: Record<string, unknown>;
-  isError?: boolean;
-  _meta?: Record<string, unknown>;
-};
-
 const RESULT = Symbol("mcpCallToolResult");
 
 /**
@@ -148,7 +130,7 @@ export type UiResourceDefinition<UserId extends string = string> = {
    * hosts use listing-level `_meta.ui` (e.g. `csp`) to review a resource's
    * security configuration at connection time, before reading its content.
    */
-  meta?: Record<string, unknown>;
+  meta?: McpAppsMeta;
   /**
    * Returns the HTML template for `resources/read` (a valid HTML5 document).
    * Receives the verified caller, so templates can vary per user. Either a
@@ -160,9 +142,9 @@ export type UiResourceDefinition<UserId extends string = string> = {
     ctx: ToolCtx,
     user: McpUser<UserId>,
   ) =>
-    | Promise<string | { text: string; meta?: Record<string, unknown> }>
+    | Promise<string | { text: string; meta?: McpAppsMeta }>
     | string
-    | { text: string; meta?: Record<string, unknown> };
+    | { text: string; meta?: McpAppsMeta };
 };
 
 /** Defines a UI resource. Identity helper that gives `handler` typed `user`. */
@@ -194,7 +176,7 @@ export type ToolDefinition<
    * `io.modelcontextprotocol/`) are protocol-owned. For example,
    * `{ "com.example/category": "reports" }`.
    */
-  meta?: Record<string, unknown>;
+  meta?: McpAppsMeta;
   /**
    * OAuth scope required to see and call this tool. Must be one of the
    * server's `scopes`. Tools without a scope are available to every
@@ -342,13 +324,13 @@ type CompiledTool = {
   definition: ToolDefinition<any, any, any>;
   args: GenericValidator;
   returns?: GenericValidator;
-  listing: Record<string, unknown>;
+  listing: ListedTool;
 };
 
 type CompiledUiResource = {
   uri: string;
   definition: UiResourceDefinition<any>;
-  listing: Record<string, unknown>;
+  listing: ListedResource;
 };
 
 export class McpServer<UserId extends string = string> {
@@ -931,7 +913,7 @@ export class McpServer<UserId extends string = string> {
     ctx: ToolCtx,
     uri: unknown,
     user: McpUser<UserId>,
-  ): Promise<{ contents: unknown[] } | { error: { code: number; message: string } }> {
+  ): Promise<ResourcesReadResult | { error: { code: number; message: string } }> {
     if (typeof uri !== "string") {
       return { error: { code: -32602, message: "Missing resource uri" } };
     }
@@ -1733,11 +1715,15 @@ function errorResult(text: string): CallToolResult {
   return { content: [{ type: "text", text }], isError: true };
 }
 
-function rpcResult(id: string | number, result: unknown) {
+function rpcResult<T>(id: string | number, result: T): JsonRpcSuccess<T> {
   return { jsonrpc: "2.0", id, result };
 }
 
-function rpcError(id: string | number | null, code: number, message: string) {
+function rpcError(
+  id: string | number | null,
+  code: number,
+  message: string,
+): JsonRpcFailure {
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
@@ -1955,3 +1941,22 @@ async function readCapped(stream: ReadableStream<Uint8Array>, maxBytes: number) 
 }
 
 export type { JSONSchema };
+
+// Wire-format types live in ./wire.ts; re-exported here so consumers (and
+// integration tests) can type the JSON-RPC responses they read back.
+export type {
+  CallToolResult,
+  ContentBlock,
+  JsonRpcFailure,
+  JsonRpcResponse,
+  JsonRpcSuccess,
+  ListedResource,
+  ListedTool,
+  McpAppsMeta,
+  MethodResults,
+  ResourceContent,
+  ResourcesListResult,
+  ResourcesReadResult,
+  ToolAnnotations,
+  ToolsListResult,
+} from "./wire.js";
