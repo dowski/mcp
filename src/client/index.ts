@@ -377,9 +377,10 @@ export class McpServer<UserId extends string = string> {
     }
     this.resourcesByUri = new Map();
     for (const definition of Object.values(options.resources ?? {})) {
-      if (!definition.uri.startsWith("ui://")) {
+      // ui://<host>[/path]: non-empty host, no whitespace anywhere.
+      if (!/^ui:\/\/[^/?#\s]+\/?\S*$/.test(definition.uri)) {
         throw new Error(
-          `UI resource "${definition.name}" must use the ui:// scheme (got "${definition.uri}")`,
+          `UI resource "${definition.name}" must use the ui:// scheme (ui://host[/path], no whitespace), got "${definition.uri}"`,
         );
       }
       if (this.resourcesByUri.has(definition.uri)) {
@@ -614,6 +615,13 @@ export class McpServer<UserId extends string = string> {
           `Tool "${t.name}" declares _meta.ui.resourceUri "${resourceUri}", which is not among the server's UI resources; hosts will not render it.`,
         );
       }
+      // Deprecated per SEP-1865; removed before GA.
+      const flat = d.meta?.["ui/resourceUri"];
+      if (typeof flat === "string" && !this.resourcesByUri.has(flat)) {
+        findings.push(
+          `Tool "${t.name}" declares deprecated _meta["ui/resourceUri"] "${flat}", which is not among the server's UI resources; hosts will not render it.`,
+        );
+      }
     }
     return findings;
   }
@@ -763,8 +771,8 @@ export class McpServer<UserId extends string = string> {
           return result({
             resources: this.listResources(),
             ttlMs: TOOLS_LIST_TTL_MS,
-            // Templates can vary per user (`handler` receives the caller).
-            cacheScope: "private",
+            // The listing is identical for every caller.
+            cacheScope: "public",
           });
         }
         const r = await this.readResource(ctx, params.uri, user);

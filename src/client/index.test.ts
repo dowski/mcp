@@ -297,6 +297,12 @@ describe("UI resources (MCP Apps)", () => {
       () => server({}, { resources: { viewer: uiResource({ uri: "data:text/html,x", name: "v", handler: () => "" }) } }),
     ).toThrow(/ui:\/\/ scheme/);
     expect(
+      () => server({}, { resources: { viewer: uiResource({ uri: "ui://", name: "v", handler: () => "" }) } }),
+    ).toThrow(/ui:\/\/ scheme/);
+    expect(
+      () => server({}, { resources: { viewer: uiResource({ uri: "ui://a b", name: "v", handler: () => "" }) } }),
+    ).toThrow(/ui:\/\/ scheme/);
+    expect(
       () =>
         server({}, {
           resources: {
@@ -314,6 +320,14 @@ describe("UI resources (MCP Apps)", () => {
       }),
     });
     expect(s.lint().some((f) => f.includes('"render" declares _meta.ui.resourceUri "ui://test/viewer"'))).toBe(true);
+    const flat = server({
+      render: tool({
+        description: "Render",
+        meta: { "ui/resourceUri": "ui://test/missing" },
+        handler: async () => "ok",
+      }),
+    });
+    expect(flat.lint().some((f) => f.includes('deprecated _meta["ui/resourceUri"]'))).toBe(true);
     const s2 = server({ render: tool({ description: "r", handler: async () => "ok" }) }, { resources: { viewer } });
     expect(s2.lint().join("\n")).not.toContain("resourceUri");
   });
@@ -381,7 +395,7 @@ describe("MCP 2026-07-28 (stateless)", () => {
     const list = await modern(s, "resources/list");
     expect(list.body.result).toMatchObject({
       resultType: "complete",
-      cacheScope: "private",
+      cacheScope: "public",
       resources: [{ uri: "ui://test/viewer", mimeType: "text/html;profile=mcp-app" }],
     });
     const read = await modern(s, "resources/read", { uri: "ui://test/viewer" }, {
