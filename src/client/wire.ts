@@ -48,6 +48,13 @@ export type McpAppsMeta = {
   ui?: {
     /** URI of the UI resource hosts should render for this tool. */
     resourceUri?: string;
+    /**
+     * Who can access this tool; defaults to `["model", "app"]`.
+     *
+     * Hosts hide tools whose visibility excludes `"model"` from the agent's
+     * tool list, and only let apps call tools that include `"app"`.
+     */
+    visibility?: Array<"model" | "app">;
     /** Legacy single-origin sandbox hint (pre-SEP-1865). */
     domain?: string;
     /** Host chrome preference for the embedded UI. */
@@ -56,8 +63,23 @@ export type McpAppsMeta = {
     csp?: {
       connectDomains?: string[];
       baseUriDomains?: string[];
+      /** Origins for scripts, images, stylesheets, fonts, media. */
       resourceDomains?: string[];
-      imgDomains?: string[];
+      /** Origins for nested iframes; hosts apply `frame-src 'none'` when omitted. */
+      frameDomains?: string[];
+    };
+    /**
+     * Sandbox permissions requested by the UI.
+     *
+     * Hosts MAY honor these via the iframe `allow` attribute; each key is an
+     * empty marker object whose presence requests the permission. Views
+     * should feature-detect instead of assuming a permission is granted.
+     */
+    permissions?: {
+      camera?: Record<string, never>;
+      microphone?: Record<string, never>;
+      geolocation?: Record<string, never>;
+      clipboardWrite?: Record<string, never>;
     };
   };
 } & Record<string, unknown>;

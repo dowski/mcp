@@ -165,7 +165,7 @@ describe("UI resources (MCP Apps)", () => {
     uri: "ui://test/viewer",
     name: "viewer",
     description: "Image viewer",
-    meta: { ui: { csp: { imgDomains: [] } } },
+    meta: { ui: { csp: { resourceDomains: [] } } },
     handler: async () => "<!doctype html><html><body>viewer</body></html>",
   });
 
@@ -178,7 +178,7 @@ describe("UI resources (MCP Apps)", () => {
         name: "viewer",
         description: "Image viewer",
         mimeType: "text/html;profile=mcp-app",
-        _meta: { ui: { csp: { imgDomains: [] } } },
+        _meta: { ui: { csp: { resourceDomains: [] } } },
       },
     ]);
   });
@@ -239,6 +239,44 @@ describe("UI resources (MCP Apps)", () => {
     expect(r.body.result.contents[0]).toMatchObject({
       text: "<p>x</p>",
       _meta: { ui: { prefersBorder: true } },
+    });
+  });
+
+  test("_meta.ui security fields and tool visibility pass through", async () => {
+    const s = server(
+      {
+        render: tool({
+          description: "Render",
+          meta: { ui: { resourceUri: "ui://test/viewer", visibility: ["app"] } },
+          handler: async () => "ok",
+        }),
+      },
+      {
+        resources: {
+          viewer: uiResource({
+            uri: "ui://test/viewer",
+            name: "viewer",
+            meta: {
+              ui: {
+                csp: { resourceDomains: ["https://cdn.example.com"], frameDomains: [] },
+                permissions: { camera: {} },
+              },
+            },
+            handler: () => "",
+          }),
+        },
+      },
+    );
+    const list = await call(s, ctx(), rpc("tools/list"));
+    expect(list.body.result.tools[0]._meta).toEqual({
+      ui: { resourceUri: "ui://test/viewer", visibility: ["app"] },
+    });
+    const resources = await call(s, ctx(), rpc("resources/list"));
+    expect(resources.body.result.resources[0]._meta).toEqual({
+      ui: {
+        csp: { resourceDomains: ["https://cdn.example.com"], frameDomains: [] },
+        permissions: { camera: {} },
+      },
     });
   });
 

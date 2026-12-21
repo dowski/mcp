@@ -317,7 +317,7 @@ const mcp = new McpServer(components.mcp, {
       uri: "ui://todos/timeline-viewer", // `ui://` scheme required; opaque key
       name: "Timeline viewer",
       description: "Renders timeline results as an image",
-      meta: { ui: { csp: { imgDomains: [] } } }, // listing-level security defaults
+      meta: { ui: { csp: { resourceDomains: [] } } }, // listing-level security defaults
       handler: async (_ctx, user) => "<!doctype html>…", // HTML5 template
     }),
   },
