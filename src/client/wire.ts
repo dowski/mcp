@@ -55,7 +55,13 @@ export type McpAppsMeta = {
      * tool list, and only let apps call tools that include `"app"`.
      */
     visibility?: Array<"model" | "app">;
-    /** Legacy single-origin sandbox hint (pre-SEP-1865). */
+    /**
+     * Dedicated origin for the view's sandbox.
+     *
+     * Format and validation are host-dependent (e.g. hash-based or
+     * URL-derived subdomains); omitted means the host's default sandbox
+     * origin, typically per-conversation.
+     */
     domain?: string;
     /** Host chrome preference for the embedded UI. */
     prefersBorder?: boolean;
